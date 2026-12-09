@@ -7,43 +7,50 @@
   function rng(seed) { return () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646; }
   function grow(opts) {
     const r = rng(opts.seed), out = [];
-    function branch(x, y, ang, len, depth) {
+    function branch(x, y, ang, len, depth, d0 = 0) {
       if (depth > opts.depth || len < 6) return;
       const bend = (r() - .5) * .7;
       const x2 = x + Math.cos(ang) * len, y2 = y + Math.sin(ang) * len;
       const cx = x + Math.cos(ang + bend) * len * .55, cy = y + Math.sin(ang + bend) * len * .55;
-      out.push({ d: `M${x.toFixed(1)} ${y.toFixed(1)}Q${cx.toFixed(1)} ${cy.toFixed(1)} ${x2.toFixed(1)} ${y2.toFixed(1)}`, depth, y: Math.max(y, y2) });
+      out.push({ d: `M${x.toFixed(1)} ${y.toFixed(1)}Q${cx.toFixed(1)} ${cy.toFixed(1)} ${x2.toFixed(1)} ${y2.toFixed(1)}`, depth, y: Math.max(y, y2), d0, d1: d0 + Math.abs(len) });
       const kids = depth < 2 ? 3 : (r() < .55 ? 2 : 1);
       for (let i = 0; i < kids; i++) {
         const spread = (i - (kids - 1) / 2) * (opts.spread + r() * .25);
         let a = ang + spread + (r() - .5) * .3;
         a = Math.min(Math.PI - .25, Math.max(.25, a)); // roots go down, never up
-        branch(x2, y2, a, len * (opts.decay + r() * .12), depth + 1);
+        branch(x2, y2, a, len * (opts.decay + r() * .12), depth + 1, d0 + Math.abs(len));
       }
     }
     opts.origins.forEach(o => branch(o.x, o.y, Math.PI / 2 + (o.tilt || 0), o.len, 0));
     return out;
   }
   function paint(svg, segs, width) {
-    const frag = document.createDocumentFragment();
+    const frag = document.createDocumentFragment(), made = [];
     segs.forEach(s => {
       const p = document.createElementNS(NS, 'path');
       p.setAttribute('d', s.d);
-      p.setAttribute('pathLength', '1');
-      p.setAttribute('stroke-width', Math.max(.6, width - s.depth * (width / 7)).toFixed(2));
-      p.style.strokeDasharray = '1';
-      p.style.strokeDashoffset = reduce ? '0' : '1';
-      p._depth = s.depth; p._y = s.y;
-      frag.appendChild(p);
+      p.setAttribute('stroke-width', Math.max(.35, width - s.depth * (width / 7)).toFixed(2));
+      p._depth = s.depth; p._y = s.y; p._d0 = s.d0; p._d1 = s.d1;
+      frag.appendChild(p); made.push(p);
     });
     svg.appendChild(frag);
-    return [...svg.querySelectorAll('path')];
+    // real lengths in user units: the dash is exactly one path long, so a path is either hidden, partly drawn from its start, or whole
+    made.forEach(p => {
+      const L = p.getTotalLength() + 1;
+      p._len = L;
+      p.style.strokeDasharray = `${L} ${L}`;
+      p.style.strokeDashoffset = reduce ? '0' : String(L);
+      if (!reduce) p.style.opacity = '0'; // a zero-length dash still paints its round cap as a dot
+    });
+    return made;
   }
-  function drawIn(paths, base = 0) {
+  function drawIn(paths, base = 0, total = 1900) {
     if (reduce) return;
+    // same rule as the scroll: time runs along the root, so each branch starts exactly where its parent ends
+    const k = total / Math.max(...paths.map(p => p._d1));
     paths.forEach(p => p.animate(
-      [{ strokeDashoffset: 1 }, { strokeDashoffset: 0 }],
-      { duration: 900 + p._depth * 120, delay: base + p._depth * 170 + Math.random() * 120, easing: 'cubic-bezier(0.23,1,0.32,1)', fill: 'forwards' }
+      [{ strokeDashoffset: p._len, opacity: 0, offset: 0 }, { opacity: 1, offset: .01 }, { strokeDashoffset: 0, opacity: 1, offset: 1 }],
+      { duration: (p._d1 - p._d0) * k, delay: base + p._d0 * k, easing: 'linear', fill: 'forwards' }
     ));
   }
 
@@ -51,13 +58,13 @@
   const heroSvg = document.querySelector('.roots-hero');
   const heroOrigins = [{ x: 500, y: 0, len: 70 }];
   [90, 230, 360, 640, 770, 910].forEach((x, i) => heroOrigins.push({ x, y: 0, len: 34 + (i % 3) * 8, tilt: (i % 2 ? .12 : -.12) }));
-  const heroPaths = paint(heroSvg, grow({ seed: 7, origins: heroOrigins, depth: 6, spread: .55, decay: .72 }), 2.4);
+  const heroPaths = paint(heroSvg, grow({ seed: 7, origins: heroOrigins, depth: 6, spread: .55, decay: .72 }), 1.7);
   drawIn(heroPaths, 700);
 
   // chapters: a deep root that grows with the scroll
   const deepSvg = document.querySelector('.roots-deep');
-  const deepPaths = paint(deepSvg, grow({ seed: 23, origins: [{ x: 300, y: 0, len: 110 }, { x: 120, y: 0, len: 60, tilt: .2 }, { x: 480, y: 0, len: 66, tilt: -.2 }], depth: 7, spread: .5, decay: .74 }), 3);
-  const maxY = Math.max(...deepPaths.map(p => p._y));
+  const deepPaths = paint(deepSvg, grow({ seed: 23, origins: [{ x: 300, y: 0, len: 110 }, { x: 120, y: 0, len: 60, tilt: .2 }, { x: 480, y: 0, len: 66, tilt: -.2 }], depth: 7, spread: .5, decay: .74 }), 1.8);
+  const maxD = Math.max(...deepPaths.map(p => p._d1));
 
   // 17,5 band
   const bandSvg = document.querySelector('.roots-band');
@@ -65,7 +72,7 @@
   for (let x = 60; x < 1400; x += 150) bandOrigins.push({ x, y: 300, len: -40 - (x % 3) * 6 });
   // these grow upward from the bottom edge: flip by drawing downward then mirroring
   bandSvg.innerHTML = '<g transform="translate(0 300) scale(1 -1)"></g>';
-  const bandPaths = paint(bandSvg.firstChild, grow({ seed: 41, origins: bandOrigins.map(o => ({ x: o.x, y: 0, len: -o.len })), depth: 5, spread: .6, decay: .7 }), 1.6);
+  const bandPaths = paint(bandSvg.firstChild, grow({ seed: 41, origins: bandOrigins.map(o => ({ x: o.x, y: 0, len: -o.len })), depth: 5, spread: .6, decay: .7 }), 1.3);
 
   /* ---------- smooth scroll + scroll-driven chapters ---------- */
   let lenis = null;
@@ -90,10 +97,12 @@
     photos.forEach((p, k) => p.classList.toggle('is-on', k <= i));
   }
   function setRoots(p) {
+    // one growth front runs down every root from the surface: a branch starts only where its parent ends
+    const front = (p * 1.08 + .06) * maxD;
     deepPaths.forEach(path => {
-      const start = (path._y / maxY) * .78 - .04;
-      const t = Math.min(1, Math.max(0, (p - start) / .22));
-      path.style.strokeDashoffset = (1 - t).toFixed(3);
+      const t = Math.min(1, Math.max(0, (front - path._d0) / (path._d1 - path._d0)));
+      path.style.strokeDashoffset = (path._len * (1 - t)).toFixed(2);
+      path.style.opacity = t > 0 ? '1' : '0';
     });
     gauge.style.setProperty('--p', p.toFixed(3));
   }
@@ -113,7 +122,7 @@
       }
     });
   }
-  if (reduce) setRoots(1);
+  if (reduce) setRoots(1); else if (desktop.matches) setRoots(0);
 
   /* ---------- nav ---------- */
   const nav = document.querySelector('.nav');
